@@ -1,8 +1,18 @@
 name: release-jackson-lines
-# Releases the same source for every supported Jackson minor line.
-# Triggered by publishing a release (e.g. 2.21.5-beta38), it creates a commit that
-# rewrites only the Jackson version in the version catalog, then tags it as
-# <latest patch of the line>-<same beta number> so JitPack can build it.
+# Releases the same source for every Jackson minor line newer than the one it is based on.
+# Triggered by publishing a release (e.g. 2.21.10-beta40), it reads from Maven Central
+# every minor line newer than the release's own (2.22, 2.23, ...) and, for each of them,
+# creates a commit that rewrites only the Jackson version in the version catalog, then
+# tags it as <latest patch of the line>-<same beta number> so JitPack can build it.
+#
+# The release's own line is not derived again, because that could only duplicate or
+# downgrade the release that triggered the run. It is checked instead, with a warning
+# when the release is not on the latest patch.
+#
+# Each line gets at most one release per beta number, so running this again for the same
+# base tag only releases the lines that have none yet; a patch that comes out later is
+# picked up by the next beta.
+#
 # The tag is pushed only after the tests pass, so a line that is incompatible
 # with the current source is simply not released.
 on:
@@ -12,71 +22,119 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "Tag to derive from (e.g. 2.21.5-beta38)"
+        description: "Tag to derive from (e.g. 2.21.10-beta40)"
         required: true
+      dry_run:
+        description: "Only plan which lines would be released, without building or releasing them"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # for pushing tags and creating releases
   checks: write # for action-junit-report
 
+# Two runs for the same base tag would race to push the same tags.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.base_tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
 jobs:
-  release-jackson-lines:
-    strategy:
-      # A line that fails to build must not take the others down with it.
-      fail-fast: false
-      matrix:
-        # Jackson minor lines to release for.
-        jackson-line: [ '2.21', '2.22' ]
-    name: "Jackson ${{ matrix.jackson-line }}"
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      base_tag: ${{ steps.plan.outputs.base_tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - name: Plan
         id: plan
         env:
           BASE_TAG: ${{ inputs.base_tag || github.event.release.tag_name }}
-          LINE: ${{ matrix.jackson-line }}
         run: |
           set -euo pipefail
-          # 2.21.5-beta38 -> beta38
-          suffix="${BASE_TAG#*-}"
-          esc="${LINE//./\\.}"
-          latest=$(curl -fsSL https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-bom/maven-metadata.xml \
-            | grep -oE "<version>${esc}\.[0-9]+</version>" | grep -oE '[0-9]+(\.[0-9]+)*' | sort -V | tail -n1)
-          [ -n "$latest" ] || { echo "::error::No release found for the Jackson ${LINE} line"; exit 1; }
-          version="${latest}-${suffix}"
-          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "jackson=$latest" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          # Skips the base tag itself, re-runs, and recursion from the releases created below.
-          if git ls-remote --exit-code --tags \
-               "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$version" > /dev/null 2>&1; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::$version already exists, skipping"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+          # 2.21.10-beta40 -> Jackson 2.21.10 on the 2.21 line, suffix beta40.
+          # A micro-patch such as 2.18.4.1 has a fourth component.
+          if [[ ! "$BASE_TAG" =~ ^(([0-9]+)\.([0-9]+)\.[0-9]+(\.[0-9]+)?)-([0-9A-Za-z.-]+)$ ]]; then
+            echo "::error::Unexpected tag format: $BASE_TAG"; exit 1
+          fi
+          base_jackson="${BASH_REMATCH[1]}"
+          major="${BASH_REMATCH[2]}"
+          base_minor="${BASH_REMATCH[3]}"
+          suffix="${BASH_REMATCH[5]}"
+
+          existing=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" | sed -n 's#.*refs/tags/##p')
+          if ! grep -qxF "$BASE_TAG" <<< "$existing"; then
+            echo "::error::Tag $BASE_TAG does not exist"; exit 1
+          fi
+          # Deriving from an older beta would only add releases of outdated source.
+          if [[ "$suffix" =~ ^([A-Za-z]+)([0-9]+)$ ]]; then
+            label="${BASH_REMATCH[1]}"
+            number="${BASH_REMATCH[2]}"
+            newest=$(sed -nE "s/^[0-9.]+-${label}([0-9]+)\$/\1/p" <<< "$existing" | sort -n | tail -n1)
+            if [ "$number" -lt "$newest" ]; then
+              echo "::error::$BASE_TAG is older than the latest ${label}${newest}, so no line is released for it"; exit 1
+            fi
           fi
 
+          # Every GA release of the same major version, micro-patches included, oldest first.
+          versions=$(curl -fsSL https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-bom/maven-metadata.xml \
+            | grep -oE "<version>${major}\.[0-9]+\.[0-9]+(\.[0-9]+)?</version>" | sed -E 's#</?version>##g' | sort -V)
+          latest_of() { grep -E "^${major}\.$1\.[0-9]+" <<< "$versions" | tail -n1 || true; }
+
+          base_latest=$(latest_of "$base_minor")
+          if [ "$base_jackson" != "$base_latest" ]; then
+            echo "::warning::$BASE_TAG is not built against the latest Jackson ${major}.${base_minor} patch ($base_latest)"
+          fi
+
+          lines=$(sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/' <<< "$versions" | sort -uV | awk -F. -v base="$base_minor" '$2 > base')
+          suffix_re="${suffix//./\\.}"
+          matrix=""
+          for line in $lines; do
+            jackson=$(latest_of "${line#*.}")
+            version="${jackson}-${suffix}"
+            # A line gets one release per beta number, even if a newer patch came out since,
+            # so that running this again for the same base tag never releases a line twice.
+            line_re="${line//./\\.}"
+            released=$(grep -E "^${line_re}\.[0-9]+(\.[0-9]+)?-${suffix_re}\$" <<< "$existing" | head -n1 || true)
+            if [ -n "$released" ]; then
+              echo "::notice::The ${line} line already has $released, skipping"
+            else
+              echo "::notice::Releasing $version"
+              matrix="${matrix:+$matrix,}{\"line\":\"$line\",\"jackson\":\"$jackson\",\"version\":\"$version\"}"
+            fi
+          done
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "matrix=[$matrix]" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]' && !inputs.dry_run
+    strategy:
+      # A line that fails to build must not take the others down with it.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: "Jackson ${{ matrix.line }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
       - name: Checkout
-        if: steps.plan.outputs.skip == 'false'
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.plan.outputs.base_tag }}
+          ref: ${{ needs.plan.outputs.base_tag }}
       - name: Set up java
-        if: steps.plan.outputs.skip == 'false'
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'corretto'
       - name: Setup Gradle
-        if: steps.plan.outputs.skip == 'false'
         uses: gradle/actions/setup-gradle@v6
 
       - name: Rewrite the Jackson version
-        if: steps.plan.outputs.skip == 'false'
         env:
-          JACKSON: ${{ steps.plan.outputs.jackson }}
-          VERSION: ${{ steps.plan.outputs.version }}
+          JACKSON: ${{ matrix.jackson }}
+          VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
           sed -i -E "s|^jackson = \".*\"|jackson = \"${JACKSON}\"|" gradle/libs.versions.toml
@@ -88,33 +146,27 @@ jobs:
           fi
 
       - name: Lint
-        if: steps.plan.outputs.skip == 'false'
         run: ./gradlew lintKotlin
       - name: Test
-        if: steps.plan.outputs.skip == 'false'
         run: ./gradlew test
       - name: Publish Test Report
-        if: always() && steps.plan.outputs.skip == 'false'
+        if: always()
         uses: mikepenz/action-junit-report@v6
         with:
           report_paths: '**/build/test-results/test/TEST-*.xml'
 
       - name: Tag and release
-        if: steps.plan.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_URL: ${{ github.server_url }}/${{ github.repository }}
-          BASE_TAG: ${{ steps.plan.outputs.base_tag }}
-          JACKSON: ${{ steps.plan.outputs.jackson }}
-          VERSION: ${{ steps.plan.outputs.version }}
+          BASE_TAG: ${{ needs.plan.outputs.base_tag }}
+          JACKSON: ${{ matrix.jackson }}
+          VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # No commit is needed when the base tag already points at the target version.
-          if ! git diff --quiet; then
-            git commit -am "Build $VERSION against Jackson $JACKSON"
-          fi
+          git commit -am "Build $VERSION against Jackson $JACKSON"
           git tag "$VERSION"
           git push origin "refs/tags/$VERSION"
           gh release create "$VERSION" --title "$VERSION" \
@@ -123,7 +175,6 @@ jobs:
       # A release created with GITHUB_TOKEN does not trigger warmup-jitpack.yml,
       # so the shared action is run here instead.
       - name: Warm up JitPack
-        if: steps.plan.outputs.skip == 'false'
         uses: ./.github/actions/warmup-jitpack
         with:
-          tag: ${{ steps.plan.outputs.version }}
+          tag: ${{ matrix.version }}

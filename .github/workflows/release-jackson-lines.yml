@@ -7,11 +7,15 @@ name: release-jackson-lines
 #
 # The release's own line is not derived again, because that could only duplicate or
 # downgrade the release that triggered the run. It is checked instead, with a warning
-# when the release is not on the latest patch.
+# when the release is not on the latest patch or when JitPack cannot build it yet.
 #
 # Each line gets at most one release per beta number, so running this again for the same
 # base tag only releases the lines that have none yet; a patch that comes out later is
 # picked up by the next beta.
+#
+# A line whose latest patch has not reached the mirror JitPack uses is not tagged yet,
+# because JitPack would fail to build that tag and cache the failure. The run then fails
+# with the lines left out, and running it again for the same base tag releases them.
 #
 # The tag is pushed only after the tests pass, so a line that is incompatible
 # with the current source is simply not released.
@@ -46,6 +50,7 @@ jobs:
     outputs:
       base_tag: ${{ steps.plan.outputs.base_tag }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      deferred: ${{ steps.plan.outputs.deferred }}
     steps:
       - name: Plan
         id: plan
@@ -81,15 +86,26 @@ jobs:
           versions=$(curl -fsSL https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-bom/maven-metadata.xml \
             | grep -oE "<version>${major}\.[0-9]+\.[0-9]+(\.[0-9]+)?</version>" | sed -E 's#</?version>##g' | sort -V)
           latest_of() { grep -E "^${major}\.$1\.[0-9]+" <<< "$versions" | tail -n1 || true; }
+          # JitPack resolves dependencies through this mirror instead of Maven Central itself,
+          # and the mirror can lag a fresh Jackson release by hours.
+          on_mirror() {
+            curl -fsI --max-time 30 -o /dev/null \
+              "https://maven-central.storage.googleapis.com/maven2/com/fasterxml/jackson/jackson-bom/$1/jackson-bom-$1.pom"
+          }
 
           base_latest=$(latest_of "$base_minor")
           if [ "$base_jackson" != "$base_latest" ]; then
             echo "::warning::$BASE_TAG is not built against the latest Jackson ${major}.${base_minor} patch ($base_latest)"
           fi
+          if ! on_mirror "$base_jackson"; then
+            echo "::warning::Jackson $base_jackson is not on the mirror JitPack uses yet, so JitPack cannot build $BASE_TAG." \
+              "Once it is, delete the failed build on jitpack.io and run warmup-jitpack again"
+          fi
 
           lines=$(sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/' <<< "$versions" | sort -uV | awk -F. -v base="$base_minor" '$2 > base')
           suffix_re="${suffix//./\\.}"
           matrix=""
+          deferred=""
           for line in $lines; do
             jackson=$(latest_of "${line#*.}")
             version="${jackson}-${suffix}"
@@ -99,6 +115,9 @@ jobs:
             released=$(grep -E "^${line_re}\.[0-9]+(\.[0-9]+)?-${suffix_re}\$" <<< "$existing" | head -n1 || true)
             if [ -n "$released" ]; then
               echo "::notice::The ${line} line already has $released, skipping"
+            elif ! on_mirror "$jackson"; then
+              echo "::warning::Jackson $jackson is not on the mirror JitPack uses yet, so $version is not released"
+              deferred="${deferred:+$deferred }$version"
             else
               echo "::notice::Releasing $version"
               matrix="${matrix:+$matrix,}{\"line\":\"$line\",\"jackson\":\"$jackson\",\"version\":\"$version\"}"
@@ -106,6 +125,7 @@ jobs:
           done
           echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
           echo "matrix=[$matrix]" >> "$GITHUB_OUTPUT"
+          echo "deferred=$deferred" >> "$GITHUB_OUTPUT"
 
   release:
     needs: plan
@@ -178,3 +198,20 @@ jobs:
         uses: ./.github/actions/warmup-jitpack
         with:
           tag: ${{ matrix.version }}
+
+  # Without this, a run that left lines out would still look successful.
+  deferred:
+    name: Deferred lines
+    needs: [ plan, release ]
+    if: always() && needs.plan.outputs.deferred != '' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the lines to release later
+        env:
+          BASE_TAG: ${{ needs.plan.outputs.base_tag }}
+          DEFERRED: ${{ needs.plan.outputs.deferred }}
+        run: |
+          echo "::error::Not released yet, because their Jackson has not reached the mirror JitPack uses: ${DEFERRED}." \
+            "Run this workflow again with base_tag=${BASE_TAG} once it has."
+          exit 1

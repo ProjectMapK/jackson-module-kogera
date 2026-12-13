@@ -15,7 +15,7 @@ val jacksonVersion = libs.versions.jackson.get()
 val generatedSrcPath = "${layout.buildDirectory.get()}/generated/kotlin"
 
 group = groupStr
-version = "${jacksonVersion}-beta40"
+version = "${jacksonVersion}-beta41"
 
 repositories {
     mavenCentral()

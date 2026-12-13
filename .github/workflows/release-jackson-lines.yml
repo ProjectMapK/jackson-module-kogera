@@ -189,7 +189,8 @@ jobs:
           git commit -am "Build $VERSION against Jackson $JACKSON"
           git tag "$VERSION"
           git push origin "refs/tags/$VERSION"
-          gh release create "$VERSION" --title "$VERSION" \
+          # The base release carries the release notes, so it stays the latest release.
+          gh release create "$VERSION" --title "$VERSION" --latest=false \
             --notes "Build for \`Jackson $JACKSON\`. The source is identical to [$BASE_TAG](${BASE_URL}/releases/tag/$BASE_TAG)."
 
       # A release created with GITHUB_TOKEN does not trigger warmup-jitpack.yml,

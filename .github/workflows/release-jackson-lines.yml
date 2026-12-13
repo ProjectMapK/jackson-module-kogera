@@ -137,7 +137,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     name: "Jackson ${{ matrix.line }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -199,6 +199,8 @@ jobs:
         uses: ./.github/actions/warmup-jitpack
         with:
           tag: ${{ matrix.version }}
+          # JitPack took about 11 minutes to notice 2.22.4-beta40.
+          attempts: '20'
 
   # Without this, a run that left lines out would still look successful.
   deferred:

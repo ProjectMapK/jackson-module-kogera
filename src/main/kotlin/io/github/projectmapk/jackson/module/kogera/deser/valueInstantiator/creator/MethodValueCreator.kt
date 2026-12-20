@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.util.ClassUtil
 import io.github.projectmapk.jackson.module.kogera.ANY_CLASS
 import io.github.projectmapk.jackson.module.kogera.INT_CLASS
 import io.github.projectmapk.jackson.module.kogera.ReflectionCache
+import io.github.projectmapk.jackson.module.kogera.ValueClassBoxConverter
 import io.github.projectmapk.jackson.module.kogera.call
 import io.github.projectmapk.jackson.module.kogera.deser.valueInstantiator.argumentBucket.ArgumentBucket
 import io.github.projectmapk.jackson.module.kogera.deser.valueInstantiator.argumentBucket.BucketGenerator
@@ -23,6 +24,7 @@ internal class MethodValueCreator<T>(
     override val callableName: String get() = method.name
     override val valueParameters: List<JmValueParameter>
     override val bucketGenerator: BucketGenerator
+    private val defaultArgumentConverters: List<ValueClassBoxConverter<Any?, Any>?>
 
     init {
         // To prevent the call from failing, save the initial value and then rewrite the flag.
@@ -37,6 +39,7 @@ internal class MethodValueCreator<T>(
             valueParameters,
             valueParameters.mapToConverters(rawTypes, cache),
         )
+        defaultArgumentConverters = valueParameters.mapToDefaultConverters(rawTypes, cache)
     }
 
     private val defaultCaller: (args: ArgumentBucket) -> Any? by lazy {
@@ -51,6 +54,8 @@ internal class MethodValueCreator<T>(
             val temp = arrayOfNulls<Class<*>>(1 + valueParameterSize + maskSize + 1)
             temp[0] = companionObjectClass // companion object
             parameterTypes.copyInto(temp, 1) // parameter types
+            valueParameters.mapToDefaultParameterTypes(parameterTypes.asList(), cache)
+                .forEachIndexed { index, type -> temp[1 + index] = type }
             for (i in (valueParameterSize + 1)..(valueParameterSize + maskSize)) { // masks
                 temp[i] = INT_CLASS
             }
@@ -65,6 +70,10 @@ internal class MethodValueCreator<T>(
             val defaultArgs = arrayOfNulls<Any?>(defaultTypes.size)
             defaultArgs[0] = companionObject
             it.arguments.copyInto(defaultArgs, 1)
+            for (i in 0 until valueParameterSize) {
+                val converter = defaultArgumentConverters[i] ?: continue
+                defaultArgs[1 + i] = converter.convert(defaultArgs[1 + i])
+            }
             for (i in 0 until maskSize) {
                 defaultArgs[i + valueParameterSize + 1] = it.masks[i]
             }

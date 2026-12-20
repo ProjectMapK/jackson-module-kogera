@@ -6,13 +6,11 @@ import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
-import com.fasterxml.jackson.databind.exc.ValueInstantiationException
 import io.github.projectmapk.jackson.module.kogera.defaultMapper
 import io.github.projectmapk.jackson.module.kogera.deser.WrapsNullableValueClassDeserializer
 import io.github.projectmapk.jackson.module.kogera.readValue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
 
 class NullableObjectEdgeCases {
     @JvmInline
@@ -57,12 +55,9 @@ class NullableObjectEdgeCases {
         val n: VC? = VC("skip"),
     )
 
-    // There is a problem with #51, so it is a failing test.
     @Test
     fun `Nulls_SKIP works`() {
-        assertThrows<ValueInstantiationException>("#51 fixed") {
-            val result = defaultMapper.readValue<NullsSkip>("""{"nn":null,"n":null}""")
-            assertEquals(NullValue(VC("skip"), VC("skip")), result)
-        }
+        val result = defaultMapper.readValue<NullsSkip>("""{"nn":null,"n":null}""")
+        assertEquals(NullsSkip(), result)
     }
 }

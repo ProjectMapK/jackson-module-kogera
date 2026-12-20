@@ -1,14 +1,11 @@
 package io.github.projectmapk.jackson.module.kogera.zIntegration.deser.valueClass.defaultArgument
 
 import com.fasterxml.jackson.annotation.JsonCreator
-import com.fasterxml.jackson.databind.exc.ValueInstantiationException
 import io.github.projectmapk.jackson.module.kogera.defaultMapper
 import io.github.projectmapk.jackson.module.kogera.readValue
 import io.github.projectmapk.jackson.module.kogera.zIntegration.deser.valueClass.NullableObject
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
 
 class NullableObjectTest {
     data class ByConstructor(
@@ -19,11 +16,12 @@ class NullableObjectTest {
     )
 
     @Test
-    fun byConstructorTestFailing() {
-        val ex = assertThrows<ValueInstantiationException>("Kogera #51 fixed") {
-            assertEquals(ByConstructor(), defaultMapper.readValue<ByConstructor>("{}"))
-        }
-        assertTrue(ex.cause is NoSuchMethodException)
+    fun byConstructorTest() {
+        assertEquals(ByConstructor(), defaultMapper.readValue<ByConstructor>("{}"))
+        assertEquals(
+            ByConstructor(nnNn = NullableObject("bar")),
+            defaultMapper.readValue<ByConstructor>("""{"nnNn":"bar"}"""),
+        )
     }
 
     data class ByFactory(
@@ -46,9 +44,10 @@ class NullableObjectTest {
 
     @Test
     fun byFactoryTest() {
-        val ex = assertThrows<ValueInstantiationException>("Kogera #51 fixed") {
-            assertEquals(ByFactory.creator(), defaultMapper.readValue<ByFactory>("{}"))
-        }
-        assertTrue(ex.cause is NoSuchMethodException)
+        assertEquals(ByFactory.creator(), defaultMapper.readValue<ByFactory>("{}"))
+        assertEquals(
+            ByFactory.creator(nn = NullableObject("bar")),
+            defaultMapper.readValue<ByFactory>("""{"nn":"bar"}"""),
+        )
     }
 }

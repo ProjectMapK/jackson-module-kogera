@@ -3,6 +3,7 @@ package io.github.projectmapk.jackson.module.kogera.deser.valueInstantiator.crea
 import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.MapperFeature
 import io.github.projectmapk.jackson.module.kogera.ReflectionCache
+import io.github.projectmapk.jackson.module.kogera.ValueClassBoxConverter
 import io.github.projectmapk.jackson.module.kogera.ValueClassUnboxConverter
 import io.github.projectmapk.jackson.module.kogera.deser.valueInstantiator.argumentBucket.ArgumentBucket
 import io.github.projectmapk.jackson.module.kogera.deser.valueInstantiator.argumentBucket.BucketGenerator
@@ -68,3 +69,27 @@ internal fun List<JmValueParameter>.mapToConverters(
         ?.takeIf { it.isUnboxableValueClass() && rawTypes[i] != it }
         ?.let { cache.getValueClassUnboxConverter(it) }
 } as List<ValueClassUnboxConverter<Any, *>?> // Cast to cheat generics
+
+private fun JmValueParameter.boxedDefaultClassOrNull(
+    rawType: Class<*>,
+    cache: ReflectionCache,
+): Class<*>? = reconstructedClassOrNull?.takeIf {
+    rawType != it && cache.getJmClass(it)?.wrapsNullableIfValue == true
+}
+
+internal fun List<JmValueParameter>.mapToDefaultParameterTypes(
+    rawTypes: List<Class<*>>,
+    cache: ReflectionCache,
+): List<Class<*>> = mapIndexed { i, param ->
+    param.boxedDefaultClassOrNull(rawTypes[i], cache) ?: rawTypes[i]
+}
+
+@Suppress("UNCHECKED_CAST")
+internal fun List<JmValueParameter>.mapToDefaultConverters(
+    rawTypes: List<Class<*>>,
+    cache: ReflectionCache,
+): List<ValueClassBoxConverter<Any?, Any>?> = mapIndexed { i, param ->
+    param.boxedDefaultClassOrNull(rawTypes[i], cache)?.let {
+        cache.getValueClassBoxConverter(rawTypes[i], it) as ValueClassBoxConverter<Any?, Any>
+    }
+}

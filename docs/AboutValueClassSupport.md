@@ -64,7 +64,7 @@ Note that this class is defined in `Java` for compatibility.
 If a parameter is defined as nullable, it will be `null`.
 
 Finally, if the retrieved value is `null`, a `Nulls.SKIP` decision is made.  
-However, the call with the default argument will fail until #51 is resolved.
+If the parameter has a default value, that default is used.
 
 ### Serialization performance improvement using `JsonUnbox`
 In `jackson-module-kogera`, the `jackson` functionality is modified by reflection so that the `Jackson` functionality works for `value class` as well.
